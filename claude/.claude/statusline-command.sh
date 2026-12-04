@@ -120,6 +120,42 @@ dictate() {
     dictate_out="${color}● dictate${reset}"
 }
 
+# The next meeting from calendar-refresh's cache, into $calendar_out: amber from 5 minutes out, red for its first minute.
+# The cache is read with builtins; a stale one spawns a detached refresh, so the fork happens a few times an hour.
+CALENDAR_URL=${XDG_CONFIG_HOME:-$HOME/.config}/claude-calendar/ics-url
+CALENDAR_CACHE=${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/claude-calendar/upcoming.tsv
+CALENDAR_LEAD=${STATUSLINE_CALENDAR_LEAD_S:-300}
+calendar() {
+    local s e title left fetched=0 color=$warn when
+    calendar_out=
+    [ -r "$CALENDAR_URL" ] || return 0
+    if [ -r "$CALENDAR_CACHE" ]; then
+        while IFS=$'\t' read -r s e title; do
+            if [ "$s" = fetched ]; then
+                fetched=$e
+                continue
+            fi
+            [[ $s =~ ^[0-9]+$ ]] || continue
+            left=$((s - EPOCHSECONDS))
+            ((left <= CALENDAR_LEAD && left > -60)) || continue
+            if ((left > 0)); then
+                when="in $(((left + 59) / 60))m"
+            else
+                when=now
+                color=$hot
+            fi
+            ((${#title} > 28)) && title="${title:0:27}…"
+            calendar_out="${color}⏰ $title $when${reset}"
+            break
+        done <"$CALENDAR_CACHE"
+    fi
+    [[ $fetched =~ ^[0-9]+$ ]] || fetched=0
+    if ((EPOCHSECONDS - fetched >= 180)) && [ -x "$here/calendar-refresh" ] && command -v uv >/dev/null; then
+        setsid -f "$here/calendar-refresh" </dev/null >/dev/null 2>&1
+    fi
+    return 0
+}
+
 # Holds the finished line until the chip changes, checking every 200ms, for up to STATUSLINE_DICTATE_WAIT_MS from the
 # script's start. Claude Code shows only a run that exits and cancels one when it starts the next, a second later,
 # so this turns the chip's one-second poll into a 200ms one; a cancelled run leaves the line as it was.
@@ -161,6 +197,9 @@ if [ -n "$agent_root" ] && [ "$agent_root" != "$session_root" ]; then
     place "$agent_root"
     first+="   ${warn}⚠ $place_out${reset}"
 fi
+
+calendar
+[ -n "$calendar_out" ] && first+="   $calendar_out"
 
 # How you are doing: the model, then a meter each for the context and the two usage windows. The model keeps its size
 # but not the word around it.

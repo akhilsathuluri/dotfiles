@@ -54,7 +54,7 @@ row() {
         '{model: {display_name: "Opus"}, session_id: $sid, workspace: {current_dir: $dir}}
          + (if $used == "" then {} else {context_window: {used_percentage: ($used | tonumber)}} end)
          + (if $lim == null then {} else {rate_limits: $lim} end)' |
-        env XDG_STATE_HOME="$TMP/state" PATH=/usr/bin:/bin STATUSLINE_DICTATE_WAIT_MS="${WAIT_MS:-0}" \
+        env XDG_STATE_HOME="$TMP/state" XDG_CONFIG_HOME="$TMP/config" PATH=/usr/bin:/bin STATUSLINE_DICTATE_WAIT_MS="${WAIT_MS:-0}" \
             bash "$REPO/claude/.claude/statusline-command.sh"
 }
 
@@ -244,6 +244,24 @@ recording $$ transcribing
 eq "transcribing shifts no text" "$resting" "$(place_row)"
 recording
 eq "idle shifts no text" "$resting" "$(place_row)"
+
+echo "status line: meeting"
+
+CAL=$TMP/state/dotfiles/claude-calendar/upcoming.tsv
+mkdir -p "${CAL%/*}" "$TMP/config/claude-calendar"
+meeting() { printf 'fetched\t%s\tok\n%s\t%s\t%s\n' "$EPOCHSECONDS" $((EPOCHSECONDS + $1)) $((EPOCHSECONDS + 900)) "$2" >"$CAL"; }
+
+meeting 200 Standup
+eq "no iCal URL, no chip" "${CHIP}side ⎇ side" "$(place_row "$WT")"
+echo "file:///dev/null" >"$TMP/config/claude-calendar/ics-url"
+eq "counts down inside five minutes" "${CHIP}side ⎇ side   ⏰ Standup in 4m" "$(place_row "$WT")"
+meeting -10 Standup
+eq "says now once it starts" "${CHIP}side ⎇ side   ⏰ Standup now" "$(place_row "$WT")"
+meeting 600 Standup
+eq "silent further out" "${CHIP}side ⎇ side" "$(place_row "$WT")"
+meeting 60 "A title long enough to need cutting short"
+eq "a long title is cut" "${CHIP}side ⎇ side   ⏰ A title long enough to need… in 1m" "$(place_row "$WT")"
+rm -f "$TMP/config/claude-calendar/ics-url"
 
 echo "status line: what the hook records"
 

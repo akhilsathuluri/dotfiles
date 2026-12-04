@@ -1,0 +1,110 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["icalendar>=6", "recurring-ical-events>=3"]
+# ///
+"""Caches the next day of timed calendar events for the Claude status line's meeting chip.
+
+Reads the secret iCal URL from $XDG_CONFIG_HOME/claude-calendar/ics-url and writes
+$XDG_STATE_HOME/dotfiles/claude-calendar/upcoming.tsv: a `fetched <epoch> <status>` line, then one
+`<start epoch> <end epoch> <title>` line per event, tab-separated and sorted. Declined and cancelled events are dropped.
+"""
+
+import datetime as dt
+import fcntl
+import os
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import icalendar
+import recurring_ical_events
+
+LOOKBEHIND = dt.timedelta(hours=1)
+LOOKAHEAD = dt.timedelta(hours=24)
+TIMEOUT_S = 15
+
+
+def xdg(var: str, default: str) -> Path:
+    return Path(os.environ.get(var) or Path.home() / default)
+
+
+URL_FILE = xdg("XDG_CONFIG_HOME", ".config") / "claude-calendar" / "ics-url"
+STATE_DIR = xdg("XDG_STATE_HOME", ".local/state") / "dotfiles" / "claude-calendar"
+CACHE = STATE_DIR / "upcoming.tsv"
+
+
+def owner_email(url: str) -> str:
+    parts = urllib.parse.urlparse(url).path.split("/")
+    return urllib.parse.unquote(parts[3]).lower() if len(parts) > 3 and parts[2] == "ical" else ""
+
+
+def declined(event: icalendar.Event, email: str) -> bool:
+    attendees = event.get("ATTENDEE", [])
+    if not isinstance(attendees, list):
+        attendees = [attendees]
+    return any(
+        str(a).lower().removeprefix("mailto:") == email and a.params.get("PARTSTAT", "").upper() == "DECLINED"
+        for a in attendees
+    )
+
+
+def to_epoch(value: dt.datetime) -> int:
+    return int((value if value.tzinfo else value.astimezone()).timestamp())
+
+
+def events(ics: bytes, email: str, now: dt.datetime) -> list[str]:
+    rows = []
+    for event in recurring_ical_events.of(icalendar.Calendar.from_ical(ics)).between(now - LOOKBEHIND, now + LOOKAHEAD):
+        start = event.get("DTSTART").dt
+        if not isinstance(start, dt.datetime):
+            continue
+        if str(event.get("STATUS", "")).upper() == "CANCELLED" or (email and declined(event, email)):
+            continue
+        end = event.get("DTEND")
+        end_epoch = to_epoch(end.dt) if end and isinstance(end.dt, dt.datetime) else to_epoch(start)
+        title = " ".join(str(event.get("SUMMARY", "(no title)")).split()) or "(no title)"
+        rows.append(f"{to_epoch(start)}\t{end_epoch}\t{title}")
+    return sorted(rows, key=lambda row: int(row.split("\t", 1)[0]))
+
+
+def write(status: str, rows: list[str]) -> None:
+    tmp = CACHE.with_suffix(".tmp")
+    tmp.write_text("".join(f"{line}\n" for line in [f"fetched\t{int(dt.datetime.now().timestamp())}\t{status}", *rows]))
+    tmp.replace(CACHE)
+
+
+def cached_rows() -> list[str]:
+    try:
+        return [line for line in CACHE.read_text().splitlines() if not line.startswith("fetched\t")]
+    except FileNotFoundError:
+        return []
+
+
+def main() -> int:
+    if not URL_FILE.is_file():
+        return 0
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(STATE_DIR / "refresh.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        previous = cached_rows()
+        # Claims the refresh so the other sessions' status lines stop spawning one while this fetch runs.
+        write("pending", previous)
+        url = URL_FILE.read_text().strip()
+        try:
+            with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response:
+                rows = events(response.read(), owner_email(url), dt.datetime.now().astimezone())
+        except Exception as error:
+            write("error", previous)
+            print(f"calendar-refresh: {type(error).__name__}: {error}", file=sys.stderr)
+            return 1
+        write("ok", rows)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
