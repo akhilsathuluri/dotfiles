@@ -65,11 +65,11 @@ export VISUAL=nvim
 export EDITOR=nvim
 # No TERM here: tmux sets it inside panes, the terminal sets it outside. Forcing
 # it hid Ghostty from tmux, so 'xterm-ghostty:*' terminal-features never matched.
-# `open` (macOS) opens URLs in the user's default browser; firefox elsewhere.
+# `open` and `xdg-open` both hand URLs to the desktop's default browser.
 if [ "$(uname)" = "Darwin" ]; then
     export BROWSER="open"
 else
-    export BROWSER="firefox"
+    export BROWSER="xdg-open"
 fi
 
 # Git - gd/gds/gdw/gdm open hunk's interactive TUI; git's own pager is delta
